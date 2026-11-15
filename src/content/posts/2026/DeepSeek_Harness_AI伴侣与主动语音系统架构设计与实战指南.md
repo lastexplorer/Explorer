@@ -1,7 +1,7 @@
 ---
 author: Explorer
 pubDatetime: 2026-11-12T15:15:00.000Z
-modDatetime: 2026-11-14T10:18:00.000Z
+modDatetime: 2026-11-15T14:00:00.000Z
 title: DeepSeek Harness (DSH) AI 伴侣与主动语音系统架构设计与实战指南
 featured: false
 draft: false
@@ -14,7 +14,7 @@ tags:
   - Plugin Architecture
   - WeChat
   - DSH-IM
-description: 系统记录在 DeepSeek Harness (DSH) 中从零构建高度拟人 AI 伴侣插件（@local/dsh-companion）的完整工程设计：涵盖沙盒记忆与编码工作区隔离、伴侣独立日常状态机与夜间 Dream Consolidation、跨会话流水与记忆星海（dsh-plugin-memory-sea）非侵入协同、零延迟规则切音与逐气泡语音合成、高活性主动消息防冷场调度、基于 iLink 协议的微信分泡收发/Typing 保活与 ret=-2 重试容错队列，以及 Zstd 多帧会话修复与双仓库 Git 版本管理实践。
+description: 系统记录在 DeepSeek Harness (DSH) 中构建高度拟人 AI 伴侣插件（@local/dsh-companion）的完整工程设计：涵盖沙盒记忆与工作区隔离、艾宾浩斯记忆原子与时间冲突覆盖（P0）、跨对话牵挂账本与反说教门控（P1）、连续情感曲线与分泡/表情/语速物理约束（P2）、夜间关机补偿的 5 天回溯补整理与 Lorebook 自动蒸馏、零延迟规则切音与冷启动预热、高活性主动消息防冷场调度、基于 iLink 的微信防抖/Typing 保活/ret=-2 静默容错与桌面 UI 轻提醒，以及五大拟人原则与八维评估体系。
 ---
 
 > [!IMPORTANT]
@@ -41,35 +41,43 @@ packages / @local/dsh-companion
 ├── patches/
 │   └── dsh-im-companion-pacing.mjs    # @xmanrui/dsh-im 可备份/可回滚源码补丁（防抖/Typing 保活/分泡发信）
 ├── src/
-│   ├── core/                          # 纯 Node 业务逻辑（可脱离 DSH 独立单测）
-│   │   ├── companion-store.js         # CompanionHome 沙盒 Markdown 记忆、跨会话流水与 Dream Consolidation
-│   │   ├── companion-state.js         # 伴侣内在日常状态机（按时段维护作息/心情/话欲，1.2h 动态刷新）
-│   │   ├── companion-text-pipeline.js # 微信标准表情、splitCompanionDisplayBubbles 分泡、动作剥离与 TTS 净化
-│   │   ├── lorebook.js                # 世界书关键词/正则按需唤醒、events 自动索引与 stickyTurns
+│   ├── core/                          # 纯 Node 业务逻辑（可脱离 DSH 独立单测，20 个模块）
+│   │   ├── companion-store.js         # CompanionHome 沙盒记忆、跨会话流水与 5 天回溯/闲时 Dream 整理
+│   │   ├── memory-atoms.js            # P0：艾宾浩斯遗忘衰减、间隔重复强化与 MemConflict 时间冲突覆盖
+│   │   ├── care-ledger.js             # P1：跨对话牵挂账本、2 次跟进上限、反说教情绪锁与主动休息决策
+│   │   ├── companion-state.js         # P2：伴侣 6 时段生活状态机与连续情感曲线（expressionPolicy 物理约束）
+│   │   ├── life-arc.js                # 跨天生活主线追踪与完成归档
+│   │   ├── companion-inspiration.js   # Tavily 外部生活灵感抓取与提炼（支持脱敏 Key 解析）
+│   │   ├── deep-memory-bridge.js      # 记忆星海 + memoryAtoms + events 融合唤醒
+│   │   ├── companion-text-pipeline.js # 微信标准表情、splitCompanionDisplayBubbles 分泡、suppressEmoji 与 TTS 净化
+│   │   ├── lorebook.js                # 世界书关键词/正则按需唤醒、自动蒸馏 upsert 与 stickyTurns
 │   │   ├── moments-store.js           # 后台生活碎碎念归档与捏造线下见面幻觉拦截
 │   │   ├── voice-lock.js              # 角色音色组/多组切换锁定 & 关键词兜底
 │   │   ├── reply-tts-helpers.js       # 回复清洗、分句、规则零延迟选音（rule mode）与单轮主导语气解析
 │   │   ├── tts-pronunciation.js       # 口语数字/时间/缩写规范化与疑似多音字检测
-│   │   ├── tts-client.js              # TTS 串行队列客户端（汉字断句清洗、429 退避重试、瞬时 5xx 与 120s 熔断）
+│   │   ├── tts-client.js              # TTS 串行队列客户端（startup warmup、tempoBias、429 退避与 120s 熔断）
 │   │   ├── wav-utils.js               # WAV 头解析、WSOLA atempo 变速、异常静默压缩、响度均衡与拼接
 │   │   ├── audio-store.js             # 音频缓存与 HTTP Range 断点续传响应
-│   │   ├── proactive-engine.js        # 拟人主动消息调度引擎（轻追问必发、话欲倍率、deferCheckIn 与状态持久化）
+│   │   ├── proactive-engine.js        # 拟人主动消息调度引擎（轻追问必发、话欲倍率、质检打回重写与状态持久化）
 │   │   └── weixin-audio-bridge.js     # ffmpeg MP3 转码与 iLink 加密上传（含 ret:-2 自动刷新 token 重试）
-│   ├── host/                          # DSH Cordis 插件层
-│   │   ├── index.js                   # 注册 companion 服务、热更新签名、/api/companion.* 路由与微信节奏/语音桥
-│   │   ├── preset-scope.js            # 冻结 System Prefix + 动态 Suffix（时间/内在状态/Lorebook）与记忆工具
-│   │   ├── post-reply-tts.js          # 串行回合 TTS 队列、按气泡独立合成语音并流式回传前端与微信桥
+│   ├── host/                          # DSH Cordis 插件层（7 个模块）
+│   │   ├── index.js                   # 注册 companion 服务、热更新签名、/api/companion.*（含 weixinNotice）
+│   │   ├── preset-scope.js            # 冻结 Prefix + 动态 Suffix（时间/情感/Lorebook/CareLedger/Atoms）与记忆工具
+│   │   ├── post-reply-tts.js          # 串行回合 TTS 队列、expressionPolicy 约束、按气泡合成语音与微信桥
 │   │   ├── pronunciation-rewriter.js    # 面向 TTS 音频的多音字静默纠偏改写器（不改原文显示）
-│   │   ├── proactive.js               # 后台 60s 轮询、自主 SKIP、Dream 提炼、Moments 与回溯锚定
+│   │   ├── proactive.js               # 后台 60s 轮询、自主 SKIP/Rest、离线补整理+Reflection+Lorebook 自动蒸馏
 │   │   ├── weixin-pacing-bridge.js    # 微信 10s/25s 入站防抖、15~25s 出站延迟与按 (sessionId, turn) 门闩隔离
-│   │   └── weixin-voice-bridge.js     # 注入 dshIm/credentials、按接收人串行队列与逐气泡分段语音投递
+│   │   └── weixin-voice-bridge.js     # 注入 dshIm/credentials、serializeResolve+按接收人串行队列与 -2 通知状态
 │   └── client/                        # DSH Web 前端扩展
-│       └── client.js                  # 微信风语音条、主动图文/纯文降级节点、微信表情同步、分泡渐进与连播控制
-└── tests/                             # Node 原生单元测试套件（10 个文件共 70 项用例）
+│       └── client.js                  # 微信风语音条、主动消息块、-2 额度轻提示浮窗与分泡渐进控制
+└── tests/                             # Node 原生单元测试套件（13 个文件共 102 项用例）
     ├── bundle-and-client.test.mjs
+    ├── care-ledger.test.mjs
     ├── companion-store.test.mjs
     ├── companion-text-pipeline.test.mjs
+    ├── living-companion.test.mjs
     ├── lorebook-and-moments.test.mjs
+    ├── memory-atoms.test.mjs
     ├── post-reply-tts.test.mjs
     ├── proactive-engine.test.mjs
     ├── tts-pronunciation.test.mjs
@@ -143,25 +151,31 @@ flowchart LR
 2. **跨会话加载与热后缀双轨机制**：
    - **冻结前缀 + 动态后缀（`prefix` / `suffix`）**：为防止反复改写主提示词触发 DSH `<system-reminder>` 泄露，主设定与核心记忆快照放入冻结的 `deployment:persona-prefix`（`complete: true`）；与此同时，通过每轮动态求值的 `deployment:persona-suffix` 安全注入**真实当地星期与时间、伴侣内在小状态（`CompanionInnerState`）以及核心档案变更热快照**（基于正文签名比对，一旦会话内更新了 `SOUL.md`/`MEMORY.md`/`USER_PROFILE.md` 立即生效，无需重启或 `/new`）。
    - **加载配额与检索**：启动时默认加载最近 **5 天**（`recentDailyFiles: 5`，预算上限 `12000` 字符）的每日记忆；更早的日常片段与 `memory/events/` 故事由模型在拿不准旧事、歌曲或约定前先静默调用 `memory_recall` 核对。
-3. **切断“主动搭话污染日记”的反馈环 + 跨会话流水 + 夜间 Dream Consolidation**：
+3. **切断“主动搭话污染日记”的反馈环 + 结构化记忆原子（P0） + 夜间关机离线补偿 Dream Consolidation**：
    - 早期每次主动消息都会被逐字写入 `memory/daily/YYYY-MM-DD.md`，导致模型把高频追问模板当成上下文 Few-Shot 反复模仿。现已改造为：**主动搭话通过 `store.logProactive()` 独立落盘到 `memory/proactive-log.md`**（不进入日常聊天 `DAILY` 上下文窗口）；
-   - 同时在 `CompanionStore` 内新增跨 `/new` 对话流水归档（`appendTranscriptTurn` 写入 `memory/transcripts/YYYY-MM-DD.md`）与 `consolidateDaily()` / `consolidateAllDaily()`，并在后台闲时静默运行 **Dream Consolidation**（`listPendingDreamTranscripts` / `saveDreamConsolidation`），自动提炼关键情绪与约定沉淀到 `memory/daily/*.md` 并去重，确保新建会话也不失忆。
+   - **P0 艾宾浩斯遗忘与时间冲突覆盖（`src/core/memory-atoms.js`）**：每轮冷路径异步反思（`reflectTurnAsync`）提取结构化事实/事件/偏好/模式原子，按记忆强度指数衰减划分为**清晰记忆 / 隐约模糊 / 线索再唤醒**三档，一旦出现新住址/新状态取代旧事实时自动标记旧原子 `supersedes: true`（`48h` 内保留温和交接提示，超时彻底退出召回）；
+   - **针对个人 PC 夜间关机场景的 Dream 迂回补偿（`companion-store.js` & `proactive.js`）**：由于个人电脑夜间通常会关机休眠、无法稳定挂机到凌晨自动批处理，我们升级了 `listPendingDreamTranscripts` 与 `maybeRunDreamConsolidation`：
+     - **开机 5 天历史回溯追赶**：每次开机后 `lookbackDays: 5` 自动扫描前几日未整理流水（`isPastDay: true` 最旧日优先），补整理冷却缩短为 `2 分钟` 即迅速追平跨日欠账；
+     - **日间闲时检查点**：当用户白天暂离对话空闲 `>= 30 分钟` 且当天新增对话 `>= 6 轮` 时，不必等到 `22:30` 即静默完成一次整理；
+     - **跨天洞察反思（`reflection`）与设定集自动蒸馏（`lorebook`）**：同一轮整理同时产出 `0~2` 条高权重模式反思原子（`source: 'reflection'`）以及跨天重复出现的人物/地点/习惯设定，经由 `upsertLorebookEntry()` 增量写入 `lorebook/*.md`。
 
-### 2.6 去 AI 八股文与“活人感”弹性聊天节奏
+### 2.6 去 AI 八股文、“活人感”弹性节奏与 P1/P2 情绪驱动
 
-早期实践发现，“强迫每轮固定配额 + 结尾吊二选一问句”或反过来把单句短回设成“一言不发式惜字如金”，都会破坏真人恋爱感——要么像客服，要么变成一问一答的冷漠机器。经过两轮迭代，我们将 `SOUL.md` 与 `cordis.patch.yml` 的表达准则重构为四条平衡铁律：
+早期实践发现，“强迫每轮固定配额 + 结尾吊二选一问句”或反过来把单句短回设成“一言不发式惜字如金”，都会破坏真人恋爱感——要么像客服，要么变成一问一答的冷漠机器。经过持续迭代，我们将表达与关系约束重构为五层协作：
 
-1. **有来有往的 2~3 泡对话流**：大多数日常接话、斗嘴、聊近况时自然换行拆为 **2~3 条有呼吸感的口语短气泡**（先把眼前的梗接实，再补自己的念头/生活碎片，或带着好奇反撩一句把话头延续下去），仅在简单附和/叹气时落定为 1 句短回；
-2. **自然克制的反问率**：禁用“先夸奖、再脑补、最后强迫二选一问卷”的客服三段式，大部分回合自然收尾留白或顺势接茬，拒绝机械审讯感；
-3. **禁用镜像复述与说教惯性**：禁止用双引号/破折号原样复述对方刚说过的话，禁止循环催促“喝水/看冰箱/早点睡”，禁止“不过话说回来/值得一提的是”等书面转折腔；
-4. **引入独立内在生活状态机（`src/core/companion-state.js`）**：按凌晨/上午/中午/下午/傍晚/深夜 6 个时间窗每 **1.2 小时（`slotDurationMs`）** 刷新伴侣自己的日常动作、心情与话欲（`socialDesire: low | normal | high`），在保持独立生活呼吸感的同时避免长时间锁死在低话欲冷场状态。
+1. **去呆板化的 1~3 泡对话流**：日常斗嘴与聊近况自然拆分为 2~~3 条短气泡，仅在简单附和、睡前低能量或认真安慰时收敛为 1~~2 句落袋，避免死板地“每次都是三条”；
+2. **自然克制的反问率**：禁用“先夸奖、再脑补、最后强迫二选一问卷”的客服三段式，主动引擎内置质检拦截（`validateProactiveCandidate`）与打回重写，大部分回合自然收尾留白；
+3. **禁用镜像复述与说教惯性（P1 `care-ledger.js`）**：`CareLedgerStore` 在冷路径记录用户待验证牵挂（2 次适度跟进上限），同时识别用户吐槽（`venting`）、疲惫（`tired`）或独处诉求（`wants_space`），激活反说教锁与自主休息决策（Rest Decision）——宁可沉默退让也不端长辈架子说教；
+4. **独立内在生活状态机（`companion-state.js` + `life-arc.js` + `companion-inspiration.js`）**：按 6 个时间窗每 `1.2h` 刷新日常动作与话欲（`low | normal | high`），结合跨天生活主线（LifeArc）与外部灵感视野，并通过 `markShared()` 避免同一件小事反复倒腾；
+5. **连续情感弧线物理约束（P2 `affect` + `deriveExpressionPolicy`）**：仅靠文字提醒“难过时少发几条”容易被大模型惯性忽略。系统在 `CompanionInnerState` 中引入随时间指数衰退的连续情感曲线 `{ valence, energy, softHeart }`，每次回复后经异步反思平滑推演，并同步派生 `expressionPolicy`（`{ maxBubbles: 2|3, suppressEmoji, tempoBias }`）直接物理裁剪：
+   - 情绪软化或深夜安静时：微信出站与主动消息物理收紧上限至 **`2` 泡**，同步剥离滑稽/轻浮表情符号与颜文字（`suppressEmoji: true`），并将 TTS WSOLA 语速柔和放慢（如 `tempoBias = 0.94`）；兴致高涨时恢复 3 泡活力与轻快语速（`1.03x`）。
 
 ### 2.7 旁路三维记忆图谱：`dsh-plugin-memory-sea` 零侵入解耦协同
 
-随着伴侣相处天数的累积，纯粹的 Markdown 文本检索很难直观看到“共同记忆是如何织成一张网的”。为了**不重写轮子、且完全不侵入 `@local/dsh-companion` 与 `<CompanionHome>` 主权仓库**，我们在 Desktop Profile 中直接并列挂载开源可视化插件 **`dsh-plugin-memory-sea`（v0.3.0，基于 Three.js + `d3-force-3d`）**：
+随着伴侣相处天数的累积，纯粹的 Markdown 文本检索很难直观看到“共同记忆是如何织成一张网的”。为了**不重写轮子、且完全不侵入 `@local/dsh-companion` 与 `<CompanionHome>` 主权仓库**，我们在 Desktop Profile 中并列挂载开源可视化插件 **`dsh-plugin-memory-sea`（基于 Three.js + `d3-force-3d`）**：
 
 - **零代码入侵、双插件平级挂载**：仅在 `<DSH_HOME>/profiles/desktop/package.json` 的 `dependencies` 与 `dsh.profile.bundles` 中启用 `dsh-plugin-memory-sea`，两者各自管理自己的存储（`<CompanionHome>` vs `~/.dsh/plugins/dsh-plugin-memory-sea/store/`），没有任何源码交叉依赖；
-- **三维星海浏览与源对话钻取**：DSH 会话的每轮交互自动凝聚为 3D 星尘节点与关联引力簇，用户在独立面板（`memory-sea`）中即可漫游长期相处轨迹，并在点击节点后直接钻取定位回对应的原消息回合。
+- **三维星海浏览与源对话钻取**：DSH 会话的每轮交互自动凝聚为 3D 星尘节点与关联引力簇，用户在独立面板（`memory-sea`）中即可漫游长期相处轨迹，并在点击节点后直接钻取定位回对应的原消息回合。至于后续是否在伴侣自身侧边栏内额外增加轻量旁路小视图（P3），目前阶段保持**明确暂缓**，优先保证主对话区沉浸纯净。
 
 ---
 
@@ -202,15 +216,15 @@ sequenceDiagram
 - **长切片白名单与 `voiceGroups` 热切换**：在 `companion.manifest.json` 中支持配置多个角色分组（`voiceGroups`），并通过 `activeVoiceGroup` / `voiceLock` 快速切换；当当前分组配置为**单主声线锁定**（`allowedVoices.length === 1`，例如日常主声线 `<VOICE_ID_DEFAULT>`）时直接跳过分类调用，保证音色零漂移；
 - **零延迟本地规则切音（`toneSelectionMode: 'rule'`）**：当启用包含 4 种情绪音色变体的完整角色组时，支持在 manifest 中配置 `"toneSelectionMode": "rule"`——通过本地 `chooseHeuristicTone()` / `chooseTurnHeuristicTone()` 结合标点与情感关键词毫秒级选定整轮主导情绪，消除额外 LLM 分类延迟；
 - **严格逐气泡语音绑定（`splitSpeechChunksPerBubble`）**：同轮内固定 1 个主导情绪声线避免声音乱跳，但文字与语音条严格**按回复气泡一一对应拆段合成**（极短语气词智能并入邻句），确保桌面端与微信端“每句话都有独立声音”，不再把多气泡糊成一条超长语音；
-- **干净无金属声的 WSOLA 变速 (`applyWavTempo`)**：支持为每个角色组或单条音色单独配置 `defaultSpeed`（传给推理端）与 `defaultTempo`（后处理时间拉伸，调用 `ffmpeg` 的 WSOLA `atempo` 滤镜而非易失真的 `rubberband`，`tempo=1.0` 时零重编码直通）。
+- **干净无金属声的 WSOLA 变速与情感语速微调 (`applyWavTempo` + `tempoBias`)**：支持为每个角色组或单条音色单独配置 `defaultSpeed`（传给推理端）与 `defaultTempo`（后处理时间拉伸，调用 `ffmpeg` 的 WSOLA `atempo` 滤镜而非易失真的 `rubberband`，`tempo=1.0` 时零重编码直通）；在此基础上叠加由 `expressionPolicy` 驱动的 `tempoBias`（`0.94..1.03`），安慰低落时段语速自动柔和一分。
 
-### 3.2 口语规范化、断句修复与队列化容错 (`tts-pronunciation.js` & `tts-client.js`)
+### 3.2 口语规范化、冷启动预热与队列化容错 (`tts-pronunciation.js` & `tts-client.js`)
 
 1. **口语文本预处理与多音字纠偏**：在 `src/core/tts-pronunciation.js` 与 `src/host/pronunciation-rewriter.js` 中，将送给 TTS 的数字、百分比、日期、时间、常见英文缩写规范化为顺耳汉字，并在命中疑似多音字上下文时按需静默纠偏（完全不改变聊天气泡里的展示文字）；
 2. **汉字断句修复与中段死寂压缩**：`extractSpokenLines()` 先剥离残留的 `<system-reminder>` 块；`sanitizeSpokenText()` 将汉字间空格转为中文逗号；`compressInternalSilences()` 保留正常气口停顿，仅将异常超过 `550ms` 的句中长空洞温和压缩；
-3. **双层串行排队 + HTTP 429 退避重试 + 瞬时 5xx 单次重试**：
-   - 本地推理引擎（如单卡 CosyVoice / OmniVoice）通常只有 `1` 个 GPU Worker 池，并发请求极易触发队列满载（HTTP `429`）。我们在 `post-reply-tts.js`（`turnQueue`）和 `CompanionTtsClient`（`_enqueue`）建立**双层严格串行队列**；
-   - 遇到 `429` 时解析服务端 `Retry-After`（上限 `45s`、默认 `5s`）最多退避重试 3 次，**绝不触发 `120s` 离线熔断**；遇到瞬时 `5xx` 管道波动先等 `1.5s` 自动重试 1 次；只有确认端口离线、连续超时或重试耗尽的硬错误才进入 `120s` 熔断降级纯文字；
+3. **启动预热（`warmup()`）+ 双层串行排队 + HTTP 429/5xx 退避重试**：
+   - 本地推理引擎在刚开机后的第一次真实合成前通常需要先加载模型权重（若此时恰好超时极易让早起首轮对话丢语音）。Host 启动时自动触发轻量 `CompanionTtsClient.warmup()` 预热模型（失败时**绝不触发**离线熔断），显著提升首轮出声成功率；
+   - 在 `post-reply-tts.js`（`turnQueue`）和 `CompanionTtsClient`（`_enqueue`）建立**双层严格串行队列**；遇到 `429` 时解析 `Retry-After`（上限 `45s`、默认 `5s`）最多退避重试 3 次，**绝不触发 `120s` 离线熔断**；遇到瞬时 `5xx` 管道波动先等 `1.5s` 自动重试 1 次；仅硬错误才进入 `120s` 熔断降级纯文字；
 4. **断点续传 (`src/core/audio-store.js`)**：通过 `GET /api/companion.audio` 提供带 `Accept-Ranges` 与 HTTP `206 Partial Content` 响应，保证 `<audio>` 重播与进度拖动稳定。
 
 ---
@@ -226,14 +240,14 @@ sequenceDiagram
 | 参数                            | 当前默认/配置值               | 设计意图                                                                                                                     |
 | :------------------------------ | :---------------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
 | `quietHours`                    | `01:00` – `07:30`             | 深夜睡眠静音时段，绝不主动打扰常规问候（仅到期提醒可破例）                                                                   |
-| `minGapAfterReplyMinutes`       | `8` 分钟                      | **聊后缓冲**：距最近一次用户发言或伴侣回复不足 8 分钟时不插队                                                                |
-| `minCooldownMinutes`            | `10` 分钟                     | 两次主动触发之间的硬冷却下限                                                                                                 |
-| `daytimeIntervalMinutes`        | `[12, 24]` 分钟               | 白天随机采样间隔，叠加 `socialDesire` 动态倍率（`high: 0.75x`, `low: 1.2x`）                                                 |
-| `eveningIntervalMinutes`        | `[10, 20]` 分钟               | 傍晚及夜间相对活跃时段的随机间隔                                                                                             |
+| `minGapAfterReplyMinutes`       | `14` 分钟                     | **聊后缓冲**：距最近一次用户发言或伴侣回复不足 14 分钟时不插队                                                               |
+| `minCooldownMinutes`            | `20` 分钟                     | 两次主动触发之间的硬冷却下限                                                                                                 |
+| `daytimeIntervalMinutes`        | `[28, 55]` 分钟               | 白天随机采样间隔，叠加 `socialDesire` 动态倍率（`high: 0.75x`, `low: 1.2x`）并受 `Rest Decision` 留白制衡                    |
+| `eveningIntervalMinutes`        | `[22, 45]` 分钟               | 傍晚及夜间相对活跃时段的随机间隔                                                                                             |
 | `morningWindow` / `nightWindow` | `08:30–11:00` / `22:30–23:55` | 每日一次随机偏移（`+5~45m` / `+5~35m`）早安与晚安窗口                                                                        |
-| `unansweredBackoffMinutes`      | `[35, 65]` 分钟               | 上一条主动未收到回复时进入温和退避区间                                                                                       |
+| `unansweredBackoffMinutes`      | `[50, 95]` 分钟               | 上一条主动未收到回复时进入温和退避区间                                                                                       |
 | `maxConsecutiveUnanswered`      | `3` 条                        | 连续 3 条未获回应即暂停主动打扰，直到用户回一句再清零重启                                                                    |
-| `maxDailyMessages`              | `0`（不封顶）                 | **取消僵化每日总配额**（改为由连续未回上限 + 自然间隔 + 睡眠静音控频）                                                       |
+| `maxDailyMessages`              | `0`（不封顶）                 | **取消僵化每日总配额**（改为由连续未回上限 + 休息决策 + 自然间隔 + 睡眠静音控频）                                            |
 | `microFollowUpEnabled`          | `true`（`[2, 5]` 分钟）       | 遇对方简短敷衍、己方问句未获接话或随机灵感补充（35%~55%）时触发 1 次**轻追问/补充一句**（`mustSend: true`，防模型误 `skip`） |
 | `reminderLeadMinutes`           | `15` 分钟                     | 对 `REMINDERS.md` 中的约定事项提前 15 分钟温柔提醒                                                                           |
 
@@ -272,6 +286,21 @@ sequenceDiagram
 3. **每日后台生活动态（`src/core/moments-store.js`）**：
    - 当 `ProactiveEngine` 判定某次闲聊检查进入 `skip`（自主沉默，不打扰用户）且处于白天活跃时段（`09:00–23:00`，每日上限 `2` 条、最小间隔 `4.5h`）时，顺手生成极短个人碎碎念归档至 `<CompanionHome>/moments/YYYY-MM.md`；
    - 通过 `FABRICATED_OFFLINE_CLAIM_RE` 拦截“今天和你去逛了街”等捏造线下见面的幻觉表达；平时**绝不主动弹屏推送动态**，仅作为当天会话的背景底色，方便聊天时顺带一提。
+
+### 4.5 拟人化五大工程原则与八维评估体系
+
+在多轮真实对话与系统升级后，我们沉淀了 `@local/dsh-companion` 的**五大工程原则**与用于量化检查每一次升级是否真正改善陪伴体感的**八维评估矩阵**（同步维护于仓库 `docs/DESIGN_AND_EVAL.md`）：
+
+- **五大工程原则**：① **记忆是有温度会遗忘、可覆盖的活图谱，而非只增不减的流水账**（P0 `memory-atoms` + `Lorebook`）；② **主动触达尊重“留白艺术”与对方当下边界**（P1 牵挂上限 + 休息决策）；③ **情绪弧线必须下沉为物理约束，不能只靠 Prompt 文字嘱咐**（P2 `expressionPolicy` 管拆泡、剥表情与 `tempoBias`）；④ **双端通道恪守各自协议边界，异常优雅退让而非死锁刷屏**（`-2` 静默熔断 + 桌面轻提示）；⑤ **测试沙盒与真实陪伴生活绝对物理隔离**（所有自动化用例仅运行于系统 `tmpdir`，绝不触碰真实 `<CompanionHome>` 档案）。
+- **八维拟人评估维度**：
+  1. **主动节奏与留白感**：停聊或 `wants_space` 时能主动静音让步，不过度刷屏；
+  2. **说话弹性与打破呆板分泡**：随场景在 1~~3 泡间自然切换，低落/深夜收紧至 1~~2 泡并剥离嘻哈表情；
+  3. **记忆真实感与冲突覆盖**：艾宾浩斯遗忘分级与 `MemConflict` 新旧交接，避免翻旧账；
+  4. **共情分寸与反说教门控**：识别抱怨与疲惫信号，停掉“说教三段式”；
+  5. **独立生活与世界感**：时序小状态、`LifeArc` 跨天主线与 `Inspiration` 灵感流动，不原地复读；
+  6. **语音听感与冷启动稳定**：`warmup()` 预热防首句哑火、WSOLA `atempo` 与 `tempoBias` 情感调速；
+  7. **微信排队秩序与配额容错**：连发入站防抖、并发排队 FIFO 序以及 `ret: -2` UI 友好引导；
+  8. **离线关机补偿能力**：针对个人 PC 夜间关机特性，依靠“开机 5 天回溯补整理（2 分钟加速）+ 日间闲时（`>=30m` & `>=6 轮`）检查点 + `reflection` 洞察 + `lorebook` 自动蒸馏”替代凌晨在线批处理。
 
 ---
 
@@ -368,9 +397,9 @@ sequenceDiagram
 | **微信 → DSH 桌面端（入站）** | `ilink/bot/getupdates` 长轮询                | **无条数限制**                                                     | 微信端发任意多条消息均可完整同步到绑定的 DSH 会话；且每发 1 条都会刷新最新的 `context_token`                      |
 | **DSH 桌面端 → 微信（出站）** | `ilink/bot/sendmessage` 携带 `context_token` | **同一个 `context_token` 连续出站上限约 10 条（且最长 24h 失效）** | 若仅在桌面端连续多轮对话、手机微信侧一直不回消息，超过 ~10 条出站消息后服务端开始返回 `ret: -2` 拒收文本与 `.mp3` |
 
-**实践避坑建议**：
+**实践避坑与 UI 轻提示联动建议**：
 
-1. **触发 `-2` 后如何立刻恢复**：只需在手机微信里给机器人随便发送一条消息（刷新 `context_token` 与额度），后续桌面端消息与语音同步立即恢复。
+1. **触发 `-2` 后静默保护 + 桌面端轻提示引导恢复**：针对老 `context_token` 一旦连续 3 次重试均遭 `ret: -2` 拒收，同 Token 后续语音与主动推送在本地立即进入零请求静默跳过保护（防止日志与重试刷屏），同时经 `/api/companion.proactive` 返回 `weixinNotice` 在桌面端右上角展示可点击「知道了」收起的温和提示卡；用户只需在微信内随便回一句即可自动刷新 `context_token` 并清除该提示。
 2. **控制每轮消耗的出站条数**：如果在 DSH-IM「通用设置 → 投递 → 会话同步」同时启用了「镜像 Web 中输入的消息（`mirrorUserInput`）」和「投递模型回答（`deliverModelAnswers`）」，再叠加伴侣 `.mp3` 语音文件，桌面端每聊 1 轮会连续消耗 **3 条**出站配额（约 3~4 轮即触发 `-2`）。日常建议：
    - **微信为主、桌面为辅**：直接在微信内聊（每发 1 句就刷新一次额度，不会撞到 `-2`），桌面端随时大屏同步观看和检索记忆；
    - **桌面为主聊天时**：取消勾选 `mirrorUserInput`，每轮可少占 1 条出站配额；若纯桌面端聊天无需同步手机，可直接关闭会话投递，仅靠微信对话触发即可。
@@ -382,11 +411,11 @@ sequenceDiagram
 1. **入站防抖聚合（10s 滑动窗口 / 25s 硬上限）与 `#resumeTyping` 保活**：
    - 首条微信消息到达后进入缓冲桶，**暂不点亮微信“正在输入”**，以免打断对方还没发完的连珠炮；
    - 每紧接着来新消息重置 10 秒滑动计时器，最长 25 秒强制合批（`mergeWeixinMessages()` 按换行拼接正文并保留最新 `context_token`）后再通过 `#resumeTyping()` 点亮 typing；在后续等待回复与 TTS 期间由补丁持续保活输入指示，防止长句思考时“正在输入”提前熄灭；输入 `/stop`、`/new`、`/clear` 等快指令则立即跳过防抖。
-2. **出站拟人延迟（15~25s）+ 分泡拆行发送 + “先文后声”门控**：
+2. **出站拟人延迟（15~25s）+ 情绪物理分泡拆行 + “先文后声”门控**：
    - 出站发送微信文本前必须同时等待 **随机 15~25 秒人类回复下限** 与 **VoiceStudio 音频生成完成（或超时保底）**；
-   - 通过 `splitOutboundBubbles()`（对应 `splitCompanionDisplayBubbles`）将清理后的文本按自然句意拆成 1~3 个短气泡，以 `computeBubbleGapMs()` 间隔依次发出文字气泡；随后 `weixin-voice-bridge` 在 `waitBeforeSendingVoice()` 放行后，间隔约 `1.4s` 再通过 `sendSegmentedAudioBubbles()` 按 `computeStaggerDelayMs()` 逐泡顺序发出独立 `.mp3` 语音条。
-3. **多轮排队串行化、`ret: -2` 自动重试与单泡失败隔离**：
-   - **按接收人串行队列（`outboundQueues`）**：当用户连续发消息引发多轮排队时，同一个 `toUserId` 的各轮次语音发送严格排队顺延，不会并发碰撞 iLink 接口；
+   - 通过 `splitOutboundBubbles()`（对应 `splitCompanionDisplayBubbles`）结合实时 `expressionPolicy`（`maxBubbles` 与 `suppressEmoji`）将清理后的文本按自然句意拆成 1~3 个短气泡，以 `computeBubbleGapMs()` 间隔依次发出文字气泡；随后 `weixin-voice-bridge` 在 `waitBeforeSendingVoice()` 放行后，间隔约 `1.4s` 再通过 `sendSegmentedAudioBubbles()` 按 `computeStaggerDelayMs()` 逐泡顺序发出独立 `.mp3` 语音条。
+3. **多轮排队 FIFO 串行化、`ret: -2` 自动重试与单泡失败隔离**：
+   - **前置解析串行化 + 按接收人串行队列（`serializeResolve` + `outboundQueues`）**：先对异步目标/Token 核验进行微秒级顺序入队，再按 `toUserId` 进入逐轮串行发送，杜绝快速连续回复因文件 I/O 竞态而乱序或并发碰撞 iLink 接口；
    - **按 `(sessionId, turn)` 隔离 TTS 门闩**：`WeixinPacingCoordinator._ttsBySession` 使用嵌套 `Map<sessionId, Map<turnKey, entry>>`，避免后排轮次的 TTS 入队覆盖前一轮门闩状态；
    - **`withWeixinSendRetry` + 动态刷新 `context_token`**：针对连续发送气泡时偶发的 `ret: -2 / -1 / -100`、HTTP `429 / 5xx` 及网络超时，内置最多 **3 次指数/线性退避重试**；重试前自动重新读取 `state.json` 最新 `context_token` 并基于 `:r<attempt>` 派生新 `client_id`；若某一气泡 3 次重试均失败，仅记入 `failedSegments` 与 `PARTIAL` 日志，**不拖垮同轮其余气泡或后续排队的整轮消息**。
 4. **可检查、可备份、可回退的 `@xmanrui/dsh-im` 补丁维护器**：
@@ -448,28 +477,28 @@ node patches/dsh-im-companion-pacing.mjs --revert
 # 1. 语法静态检查（覆盖 src/core, src/host, src/client 全部 JS 模块）
 find src -name "*.js" -print0 | xargs -0 -n1 node --check
 
-# 2. 运行全量单元测试（10 个文件共 70 项用例）
+# 2. 运行全量单元测试（13 个文件共 102 项用例）
 npm test
 ```
 
-全量单测（70 项用例）重点守住以下不变量：
+全量单测（102 项用例）严格在隔离 `tmpdir` 沙盒中运行（绝不触碰真实 `<CompanionHome>` 档案），重点守住以下不变量：
 
 - `resolveLockedVoice` 在 `character` 与 `strict` 模式、`voiceGroups` 多角色切换及 `toneSelectionMode: 'rule'` 零延迟规则选音下的边界行为；
 - `extractSpokenLines`、`splitSpeechChunksPerBubble`、`chooseTurnHeuristicTone`、`parseSingleTone` 的噪音剥离、逐气泡语音拆段与单轮稳态主导语气解析；
-- `companion-text-pipeline`：`splitCompanionDisplayBubbles` 分泡拆行、微信标准方括号表情保留与别名归一化、舞台动作括号精确剥离（不误伤时间/地点等事实括号）、TTS 语音剥离全部表情/Emoji/颜文字零误读，以及 WebUI 侧与 `WEIXIN_EXPRESSION_ENTRIES` 映射严格同步；
-- `Lorebook` 与 `MomentsStore`：规则与事件卡关键词/正则按需召回及 `stickyTurns` 粘性延续、每日动态频控与时段门控、虚假线下见面幻觉拦截；
+- `companion-text-pipeline`：`splitCompanionDisplayBubbles` 分泡拆行与 `suppressEmoji` 表情收敛、微信标准方括号表情保留与别名归一化、舞台动作括号精确剥离（不误伤时间/地点等事实括号）、TTS 语音剥离全部表情/Emoji/颜文字零误读，以及 WebUI 侧与 `WEIXIN_EXPRESSION_ENTRIES` 映射严格同步；
+- P0 & P1：`memory-atoms` 艾宾浩斯衰退/间隔重复/时间冲突覆盖（`supersedes`）与并发序列化、`care-ledger` 牵挂去重/2 次跟进上限/`wants_space` 与反说教情绪锁、主动质检打回重写、`Lorebook` 唤醒及 `MomentsStore` 幻觉拦截；
 - `tts-pronunciation` 与 `pronunciation-rewriter` 的口语规范化及多音字纠偏安全兜底；
-- `compressInternalSilences`、`applyWavTempo`（WSOLA `atempo`）、429 串行排队退避重试、瞬时 5xx 重试与 `CompanionTtsClient` 120 秒离线熔断恢复；
-- `CompanionInnerState`（`1.2h` 状态流转与低话欲响应）、`store.logProactive` 隔离归档、`consolidateDaily()` 历史日记去污染与 Dream Consolidation（`listPendingDreamTranscripts` / `saveDreamConsolidation`）幂等提炼；
-- `ProactiveEngine` 高活性默认参数（`8/10/[12,24]/[10,20]`）、`followup` 强制必发（`mustSend: true`）、`socialDesire` 动态倍率（`0.75x`/`1.2x`）、`markWeixinFailed` 非阻塞放行、`deferCheckIn` 延后（`8~15m`）与 `resolveTurnForTimestamp` 精准锚定；
+- `compressInternalSilences`、`applyWavTempo`（WSOLA `atempo` 与情感 `tempoBias`）、`warmup()` 冷启动预热、429 串行排队退避重试、瞬时 5xx 重试与 `CompanionTtsClient` 120 秒离线熔断恢复；
+- `CompanionInnerState`（`1.2h` 状态流转、P2 连续 `affect` 惯性与 `deriveExpressionPolicy`）、`store.logProactive` 隔离归档、`consolidateDaily()` 历史日记去污染，以及离线关机补偿（5 天回溯 `isPastDay`、日间 `30m / 6 轮` 检查点、`reflection` 洞察与 `lorebook` 自动蒸馏）；
+- `ProactiveEngine` 动态间隔（`14/20/[28,55]/[22,45]`）、`followup` 强制必发（`mustSend: true`）、`socialDesire` 动态倍率（`0.75x`/`1.2x`）、`markWeixinFailed` 非阻塞放行、`deferCheckIn` 延后（`8~15m`）与 `resolveTurnForTimestamp` 精准锚定；
 - 客户端代码中 `companion-voice` 与 `companion-proactive` 槽位互不串台、`anchorSeq` 在 `turnEndSeq` 之后、桌面伴侣气泡渐进错峰渲染，以及纯文字降级主动卡片的安全渲染；
-- 微信语音桥接与节奏协调：凭据/配置读取、逐气泡独立 `.mp3` 转码、AES-128-ECB 上传与 `ret: -2` 自动刷新 `context_token` 3 次退避重试、按 `toUserId` 串行队列及单气泡失败隔离（`partial: true`）、`10s / 25s` 入站防抖合批、`#resumeTyping` 保活、`15~25s` 出站延迟与按 `(sessionId, turn)` 隔离的“先文后声”门控，以及 `@xmanrui/dsh-im` 补丁幂等校验；跨 `/new` 会话自动对话流水（`memory/transcripts/`）与 `memory_recall` 多词相关性排序。
+- 微信语音桥接与节奏协调：凭据/配置读取、逐气泡独立 `.mp3` 转码、AES-128-ECB 上传与 `ret: -2` 同 Token 静默保护/UI 状态通知（`getWeixinNoticeStatus`）及刷新后自动清零、前置解析与按 `toUserId` 串行队列（`serializeResolve`）及单气泡失败隔离（`partial: true`）、`10s / 25s` 入站防抖合批、`#resumeTyping` 保活、`15~25s` 出站延迟与按 `(sessionId, turn)` 隔离的“先文后声”门控，以及 `@xmanrui/dsh-im` 补丁幂等校验；跨 `/new` 会话自动对话流水（`memory/transcripts/`）与 `memory_recall` 多词相关性排序。
 
 ### 8.2 插件打包与 Profile 部署
 
 在 DSH 目录中启用独立 Profile 或通过 bundle patch 挂载 `@local/dsh-companion` 时：
 
-1. 先执行 `node --check` 与 `npm test` 确保全部 70 项测试通过（零失败、零跳过）；
+1. 先执行 `node --check` 与 `npm test` 确保全部 102 项测试通过（零失败、零跳过）；
 2. 若更新或重装过 `@xmanrui/dsh-im`，执行 `node patches/dsh-im-companion-pacing.mjs --status` 检查状态，并在需要时运行 `--apply` 重施补丁与重编；
 3. 将更新后的插件包同步/链接到 DSH 本地 Profile（并在需要时重建 bundle 或重启 DSH Desktop 进程触发 Cordis 重新加载）；
 4. 若对接微信端：确认 DSH-IM 微信机器人卡片已选择伴侣 Preset（`companion`），若此前连接过非伴侣旧会话则在微信发送一次 `/new` 切换会话；
@@ -492,7 +521,7 @@ npm test
 
 将一个通用 Agent 框架改造成“像真实恋人一样自然发微信与发语音”的 AI 伴侣，难点从来不在写几百字 Prompt，而在于**系统工程的克制与边界划分**：
 
-- **提示词与表达层要克制且有温度**：用会话级冻结 Section + 动态热后缀替代每轮 `<system-reminder>` 注入，杜绝吐出系统底稿；以有来有往的 2~3 条口语短气泡结合零侵入 `dsh-plugin-memory-sea` 三维记忆星海，兼顾日常闲聊呼吸感与跨会话长期记忆沉淀；
-- **语音链路要稳态、分泡、异步且可优雅退让**：文本秒回 + 规则零延迟切音（`rule`）与单轮稳态长切片音色合成 + 中段异常死寂压缩；在微信渠道逐泡依次发出短文字与独立 `.mp3` 语音条，叠加按接收人串行队列、`ret: -2` 退避刷新重试与单段失败隔离；VoiceStudio 离线时自动熔断冷却，无感保底纯文字送达；
-- **主动触达要接续上下文并守住宿主边界**：依托 `12~24m` 白天高活性区间、`2~5m` 强制轻追问与 `pending` 防死锁机制保持日常主动鲜活，同时以 `maxConsecutiveUnanswered` 代替死板每日配额避免机械骚扰；
-- **UI 与状态必须因果闭环**：让被动语音留在本回合尾部，让主动图文/降级纯文消息独立落在上一轮操作图标之后，确保时间线永远干净有序；同时顺应各 IM 平台协议边界（微信主聊防 `-2` 限额，或选用 Telegram / 飞书获取原生语音气泡）。
+- **记忆与情感系统要会遗忘、知分寸、且兼顾离线现实**：以会话级冻结 Section + 动态热后缀避免泄密；通过艾宾浩斯遗忘/冲突覆盖（P0）、牵挂账本/反说教门控（P1）与连续情感曲线物理约束（P2）赋予沟通真实呼吸感；即使夜间习惯关机，也能依靠开机 5 天回溯补整理与日间闲时检查点持续把相处点滴蒸馏进 `reflection` 与 `lorebook`；
+- **语音链路要稳态、预热、分泡、异步且可优雅退让**：开机 `warmup()` 消解首轮超时，结合规则零延迟切音（`rule`）、WSOLA `atempo` 与 `tempoBias` 柔和调速发出独立气泡；微信渠道通过防抖、前置解析串行化、`ret: -2` 静默熔断与桌面轻提示保证链路不炸不堵；
+- **主动触达要接续上下文并守住留白与边界**：依托 `28~55m` 常规间隔、`2~5m` 轻追问与 `Rest Decision` 留白决策保持有呼吸感的主动，同时用 `maxConsecutiveUnanswered` 代替僵化每日配额避免机械骚扰；
+- **UI 与状态必须因果闭环**：让被动语音留在本回合尾部，让主动图文/降级纯文消息独立落在上一轮操作图标之后，并将伴侣自身轻量记忆视图（P3）暂缓以免喧宾夺主，先借 `dsh-plugin-memory-sea` 满足旁路全景漫游；同时顺应各 IM 平台协议边界（微信主聊防 `-2` 限额，或选用 Telegram / 飞书获取原生语音气泡）。
