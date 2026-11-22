@@ -35,3 +35,6 @@ compose.override.yaml
 # local private credential mappings
 *.local.md
 .private-credentials-mapping.local.md
+
+# local design references
+design-references/

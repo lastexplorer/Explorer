@@ -6,3 +6,6 @@ node_modules/
 
 # Ignore build output
 dist/
+
+# Ignore local design references
+design-references/
