@@ -1,8 +1,8 @@
 ---
 author: Explorer
 pubDatetime: 2026-10-18T05:07:00.000Z
-modDatetime: 2026-11-29T04:39:46.801Z
-title: Ternary Bonsai 2 / 2.5 (9B & 27B) 本地部署、多模型路由与跨机复用完整指南 (v2.0)
+modDatetime: 2026-11-29T05:29:30.519Z
+title: Ternary Bonsai 2 / 2.5 (9B & 27B) 本地部署、多模型路由与跨机复用完整指南 (v2.1)
 featured: false
 draft: false
 tags:
@@ -13,14 +13,15 @@ tags:
   - CUDA
   - WSL
   - 本地部署
-description: 面向跨机复刻的 PrismML Ternary Bonsai 2 (9B) 与 Bonsai 2.5 (27B) 本地部署实战手册，涵盖专用 llama.cpp 引擎选型、混合注意力显存测算、原生多模型自动路由热切换、MTP 投机解码调优、Windows 显存治理与异地双线访问排错。
+  - Cloudflare Tunnel
+description: 面向跨机复刻的 PrismML Ternary Bonsai 2 (9B) 与 Bonsai 2.5 (27B) 本地部署实战手册，涵盖专用 llama.cpp 引擎选型、混合注意力显存测算、原生多模型自动路由热切换、MTP 投机解码调优、API Key 文件化鉴权、Windows 显存治理，以及 Tailscale + Cloudflare 临时/固定公网穿透三入口并行架构。
 ---
 
-> **文档版本**：v2.0（2026 年 11 月 · 新增 Ternary Bonsai 2.5 27B、`prism-b12232` 引擎、原生多模型自动路由、MTP 调优与跨机复刻经验）  
+> **文档版本**：v2.1（2026 年 11 月 · 新增 `--api-key-file` 强鉴权改造、Cloudflare 临时/永久穿透双方案、`401` 安全防呆脚本与三入口并行转发原理解析）  
 > **适用范围**：任何配备 NVIDIA CUDA 显卡（6 GB / 8 GB / 12 GB / 16 GB+）的 Windows（WSL2）或原生 Linux x86_64 主机，从零搭建可直接复现。
 
 > [!IMPORTANT]
-> **跨机复用与脱敏说明**：本文档已按工程脱密规范完成处理，所有路径与网络参数均使用 `$HOME`、`/home/<username>`、`C:\Users\<username>`、`192.168.1.x`、`100.x.y.z`、`<WSL_NODE>.<YOUR_TAILNET>.ts.net` 等自解释占位符，无任何本机硬编码私密信息。在新电脑部署时，只需按硬件显存档位选择对应参数即可一键复刻。
+> **跨机复用与脱敏说明**：本文档已按工程脱密规范完成处理，所有路径、密钥与网络参数均使用 `$HOME`、`/home/<username>`、`C:\Users\<username>`、`<YOUR_API_KEY>`、`192.168.1.x`、`100.x.y.z`、`<WSL_NODE>.<YOUR_TAILNET>.ts.net` 等自解释占位符，无任何本机硬编码私密信息。在新电脑部署时，只需按硬件显存档位选择对应参数即可一键复刻。
 
 ---
 
@@ -98,6 +99,7 @@ Qwen3.5 / Qwen3.8 基座均采用 **3:1 混合注意力架构**（75% 线性注�
 ```text
 $HOME/
 ├── bonsai-infra/                       # 推理引擎与运维脚本目录
+│   ├── .api_key                        # API Key 私有密钥文件（权限 600）
 │   ├── llama-prism-b12232-f702476/     # 解压后的 PrismML llama.cpp 构建包
 │   │   ├── llama-server                # OpenAI 兼容 API 服务器
 │   │   └── llama-cli                   # 命令行调试工具
@@ -106,8 +108,10 @@ $HOME/
 │   ├── start_server_9b.sh              # [可选] 9B 独立启动脚本
 │   ├── start_server_27b.sh             # [可选] 27B 独立启动脚本
 │   ├── start_server_27b_large_ctx.sh   # [可选] 27B 64K 内存卸载扩展脚本
+│   ├── start_cf_quick.sh               # Cloudflare 临时公网隧道安全启动器
+│   ├── stop_cf_quick.sh                # Cloudflare 临时公网隧道关闭器
 │   ├── bonsai_menu.sh                  # 交互式服务管理菜单
-│   └── bonsai_stop.sh                  # 一键停止与显存释放脚本
+│   └── bonsai_stop.sh                  # 一键停止全部服务与隧道脚本
 └── models/prism-ml/                    # GGUF 模型权重存放根目录
     ├── Ternary-Bonsai-2-9B-gguf/
     └── Ternary-Bonsai-2.5-27B-gguf/
@@ -183,9 +187,18 @@ echo "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431  Ternary-
 
 ---
 
-## 四、 生产级部署方案：原生多模型路由模式与独立脚本
+## 四、 生产级部署方案：原生多模型路由、强鉴权与独立脚本
 
-### 1. 主力推荐：原生 Router Mode（前端无缝热切换 9B / 2.5-27B）
+### 1. 生成强 API Key 并收紧文件权限（暴露任何远程/公网入口前必做）
+
+即使只跑局域网或 Tailscale，启用密钥后也能防止同网段误扫或公网隧道开放时被白嫖 GPU。强烈推荐使用 `--api-key-file` 从受保护文件加载密钥，而非直接将明文 `--api-key` 写在命令行参数中（防止通过 `ps aux` 泄露）：
+
+```bash
+printf 'sk-bonsai-%s\n' "$(openssl rand -hex 20)" > "$HOME/bonsai-infra/.api_key"
+chmod 600 "$HOME/bonsai-infra/.api_key"
+```
+
+### 2. 主力推荐：原生 Router Mode（前端无缝热切换 9B / 2.5-27B）
 
 无需手动在终端停机切换模型。利用 `llama-server` 原生 `--models-preset` 与 `--models-max 1 --models-autoload`，当客户端请求 `model: "bonsai-2-9b"` 或 `model: "bonsai-2.5-27b"` 时，后端会在约 4~5 秒内自动卸载旧模型、加载目标模型并立即响应；空闲 10 分钟后自动释放显存。
 
@@ -265,12 +278,13 @@ exec ./llama-server \
   --models-autoload \
   --host 0.0.0.0 \
   --port 8000 \
+  --api-key-file "$INFRA_DIR/.api_key" \
   --sleep-idle-seconds 600
 ```
 
-### 2. 可选独立启动脚本（单模型锁定 / 64K 超长文本扩展）
+### 3. 可选独立启动脚本（单模型锁定 / 64K 超长文本扩展）
 
-若需要固定锁定单个模型（避免并发误切换），或需要 8 GB 显卡以内存卸载方式硬扛 27B 64K 长文章分析，可配套以下三个独立脚本：
+若需要固定锁定单个模型（避免并发误切换），或需要 8 GB 显卡以内存卸载方式硬扛 27B 64K 长文章分析，可配套以下三个独立脚本（同样全部强制挂载 `--api-key-file`）：
 
 ```bash file="start_server_9b.sh"
 #!/bin/bash
@@ -285,6 +299,7 @@ exec ./llama-server \
   --alias bonsai-2-9b \
   --host 0.0.0.0 \
   --port 8000 \
+  --api-key-file "$HOME/bonsai-infra/.api_key" \
   -ngl 99 \
   -fa on \
   -np 1 \
@@ -324,6 +339,7 @@ exec ./llama-server \
   --alias bonsai-2.5-27b \
   --host 0.0.0.0 \
   --port 8000 \
+  --api-key-file "$HOME/bonsai-infra/.api_key" \
   -ngl 99 \
   -fa on \
   -np 1 \
@@ -361,6 +377,7 @@ exec ./llama-server \
   --alias bonsai-2.5-27b \
   --host 0.0.0.0 \
   --port 8000 \
+  --api-key-file "$HOME/bonsai-infra/.api_key" \
   -ngl 99 \
   -fa on \
   -np 1 \
@@ -378,10 +395,11 @@ exec ./llama-server \
   --min-p 0.0
 ```
 
-### 3. 核心工程调优参数解析表
+### 4. 核心工程调优参数解析表
 
 | 参数 / 环境变量 | 适用范围 | 工程作用与踩坑经验 |
 | :--- | :--- | :--- |
+| `--api-key-file "$HOME/bonsai-infra/.api_key"` | 全部模式（强烈推荐） | 强制在 `/v1/models`、`/v1/chat/completions` 等接口校验 `Bearer` 密钥（未携带返回 `401`），**同时保护局域网、Tailscale 与 Cloudflare 公网入口**，且不在进程命令行 (`ps aux`) 暴露明文密钥。 |
 | `-np 1` | 全部 8~12 GB 卡 | `llama-server` 默认开启 4 个并发槽位，会把 KV Cache 乘 4 倍；个人使用锁定单槽位是防 OOM 第一原则。 |
 | `LLAMA_MTP_PREFILL_LEAN=1` + `--spec-draft-window 4096` | MTP 投机解码 | 精简 Prefill 阶段 MTP 状态内存，并把草稿 KV 窗口限制在 4096，避免长对话后草稿头显存膨胀和减速。 |
 | `--sleep-idle-seconds 600` | 全部模式 | 空闲 10 分钟后自动卸载 GPU 显存（约归还全部 VRAM），有新请求时约 2 秒从 Linux Page Cache 唤醒。 |
@@ -398,18 +416,21 @@ exec ./llama-server \
 
 ### 1. 交互式启动菜单与停止脚本设计规范
 
-编写 `$HOME/bonsai-infra/bonsai_menu.sh` 与 `$HOME/bonsai-infra/bonsai_stop.sh` 时，建议遵循两条实战准则：
+编写 `$HOME/bonsai-infra/bonsai_menu.sh` 与 `$HOME/bonsai-infra/bonsai_stop.sh` 时，建议遵循三条实战准则：
 
 1. **禁止在菜单脚本内执行 `clear`**：会清空 Windows Terminal 历史回溯日志，影响排错。
-2. **轮询 `/v1/models` 就绪状态**：拉起 `tmux` 后循环探测 `http://127.0.0.1:8000/v1/models` 直到返回模型列表，再提示用户可对话，避免在加载过渡期误发请求撞到 `503 Loading model`。
+2. **轮询 `/v1/models` 须携带 Bearer Key**：开启 `--api-key-file` 后，无密钥访问 `/v1/models` 会返回 `401`。菜单里的 `wait_for_ready` 函数必须读取 `.api_key` 并通过 `-H "Authorization: Bearer $API_KEY"` 探测，直到模型列表就绪再放行提示。
+3. **停机同步清理临时公网隧道**：`bonsai_stop.sh` 不仅杀掉 `bonsai` 模型会话，也要同步清理 Cloudflare 临时隧道 `cf-quick`，防止后端停机后留下孤儿公网隧道进程。
 
 ```bash file="bonsai_stop.sh"
 #!/bin/bash
-echo "正在停止 Bonsai 模型服务..."
-tmux kill-session -t bonsai 2>/dev/null
-killall -9 llama-server 2>/dev/null
+echo "正在停止 Bonsai 模型服务与 Cloudflare 临时隧道..."
+tmux kill-session -t cf-quick 2>/dev/null || true
+rm -f /tmp/cf_quick.log
+tmux kill-session -t bonsai 2>/dev/null || true
+killall -9 llama-server 2>/dev/null || true
 sleep 1
-echo "✅ Bonsai 模型服务已停止，显存已释放。"
+echo "✅ Bonsai 模型服务与临时隧道已停止，显存已释放。"
 ```
 
 别忘了给所有脚本赋予执行权限：
@@ -420,14 +441,16 @@ chmod +x "$HOME"/bonsai-infra/*.sh
 
 ### 2. 三种零冗余日常启动方式
 
-- **方式 A：WSL 终端原生别名**（追加到 `~/.bashrc` 末尾，按需选择菜单版或直接启动 Router 版）：
+- **方式 A：WSL 终端原生别名**（追加到 `~/.bashrc` 末尾，按需管理模型与临时隧道）：
 
 ```bash
-# Bonsai Model Management
+# Bonsai Model Management & Cloudflare Quick Tunnel
 alias bonsai="$HOME/bonsai-infra/bonsai_menu.sh"
 alias bonsai-router="tmux new-session -d -s bonsai $HOME/bonsai-infra/start_server_router.sh && echo 'Bonsai Router started on :8000'"
 alias bonsai-stop="$HOME/bonsai-infra/bonsai_stop.sh"
 alias bonsai-log="tmux attach -t bonsai"
+alias bonsai-cf="$HOME/bonsai-infra/start_cf_quick.sh"
+alias bonsai-cf-stop="$HOME/bonsai-infra/stop_cf_quick.sh"
 ```
 
   - 看实时日志时敲 `bonsai-log`；退出查看请按 **`Ctrl+B` 松开后再按 `D`**（切勿直接 `Ctrl+C`，否则会终止服务）。
@@ -447,14 +470,20 @@ wsl -d Ubuntu-24.04 tmux new-session -d -s bonsai /home/<username>/bonsai-infra/
 Router 模式启动后，同一个端口同时暴露双模型 ID：
 
 - **本地 Base URL**：`http://127.0.0.1:8000/v1`（局域网设备：`http://192.168.1.x:8000/v1`）
-- **API Key**：任意非空字符串（如 `sk-local`）
+- **API Key**：`<YOUR_API_KEY>`（即 `$HOME/bonsai-infra/.api_key` 中保存的密钥；开启 `--api-key-file` 后所有入口均需使用同一密钥）
 - **Model ID**：
   - `bonsai-2-9b`（支持文本 + 图片输入，128K 上下文）
   - `bonsai-2.5-27b`（强编码 / Agent / 复杂推理，32K 上下文）
 
 ### 1. DeepSeek Harness (`cordis.patch.yml`) 双模型接入
 
-在 `C:\Users\<username>\.dsh\profiles\desktop\cordis.patch.yml` 中配置同一 Provider 下的双模型切换：
+在 Windows 用户环境变量注入 `BONSAI_LOCAL_API_KEY` 保持与 `.api_key` 一致（新开终端生效）：
+
+```powershell
+[Environment]::SetEnvironmentVariable("BONSAI_LOCAL_API_KEY", "<YOUR_API_KEY>", "User")
+```
+
+然后在 `C:\Users\<username>\.dsh\profiles\desktop\cordis.patch.yml` 中配置同一 Provider 下的双模型切换：
 
 ```yaml file="cordis.patch.yml"
 - id: agent-default-model
@@ -490,7 +519,7 @@ Router 模式启动后，同一个端口同时暴露双模型 ID：
 
 ### 2. 移动端与桌面端第三方客户端（PocketPal AI / Chatbox / Open WebUI）
 
-- 协议选择 **OpenAI API Compatible**。
+- 协议选择 **OpenAI API Compatible**，API Key 填入 `<YOUR_API_KEY>`。
 - **参数自动继承机制**：像 PocketPal AI 这类基于 llama.cpp 生态的客户端，在连接远程服务器时会自动读取 `/props` 端点：
   - 服务器未强行截断时，`max_tokens` 显示为 `Unlimited` 并继承服务端 `temp=1.0 / top_p=0.95 / top_k=20 / min_p=0.0`，建议保持默认即可。
 - **移动端发图建议**：`bonsai-2-9b` 后端实测可无压力编码 16 MB+ 原图；但在弱网或公网穿透场景（如手机 4G/5G），建议客户端开启图片压缩（长边 1280~1600px、约 300~600 KB），可成倍降低 Base64 上传耗时与断流概率。
@@ -525,9 +554,24 @@ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
 
 ---
 
-## 八、 远程与异地访问规范（Tailscale / Cloudflare Tunnel / 双线与 DERP 排错）
+## 八、 远程与异地访问规范（三入口并行 · Tailscale · Cloudflare 临时/永久隧道）
 
-### 1. Windows 宿主机端口映射与防火墙放行
+### 1. 三入口并行架构与 `/v1` 透明转发原理
+
+在实际运维中，**局域网直连、Tailscale HTTPS 与 Cloudflare Tunnel 并非互斥替代关系，而是完全可以同时开启、互为备份的三个“独立前台”**：
+
+```text
+  [手机 5G / 外网] ──► Cloudflare Tunnel (cloudflared) ────┐
+                                                           │ 换头并原样透传路径/Header
+  [外网 / 其他电脑] ─► Tailscale HTTPS (tailscale serve) ──┼──► 127.0.0.1:8000 (唯一 llama-server)
+                                                           │         └── 统一校验 --api-key-file
+  [家里 Wi-Fi 手机] ──► 局域网 IP (Windows portproxy) ─────┘
+```
+
+- **互不抢占端口**：三种方案各自监听外网隧道或宿主机代理接口，统一向本机 `127.0.0.1:8000` 转发请求，彼此零冲突（注：8 GB 显存下配置了 `-np 1`，多端同一秒并发请求会自动顺序排队，不会报错）。
+- **`/v1` 是如何自动“挂载”到域名下的？**：`llama-server` 本身就是完整的 HTTP API 服务，天生自带 `/props`、`/v1/models`、`/v1/chat/completions` 等路由；`cloudflared` 与 `tailscale serve` 只需指向根地址 `http://127.0.0.1:8000`，当客户端访问 `https://<域名>/v1/chat/completions` 时，隧道会**原封不动保留 `/v1/chat/completions` 路径与 `Authorization: Bearer ...` 请求头**透传给后端校验与推理。
+
+### 2. Windows 宿主机端口映射与防火墙放行（局域网基础）
 
 因 WSL2 默认处于虚拟 NAT 子网内，需以管理员身份在 Windows PowerShell 建立 `portproxy` 映射并放行 8000 端口（若 WSL 重启后内部 IP 变化，可重复执行或配置为镜像网络模式 `networkingMode=mirrored`）：
 
@@ -543,43 +587,105 @@ netsh interface portproxy add v4tov4 listenport=8000 listenaddress=0.0.0.0 conne
 netsh advfirewall firewall add rule name="Bonsai 8000" dir=in action=allow protocol=TCP localport=8000
 ```
 
-### 2. 移动端（iOS / Android）VPN 冲突与三大共存方案
+### 3. Cloudflare Tunnel 两种落地方案（零成本临时方案 vs 自有域名永久方案）
 
-iOS 系统 `NetworkExtension` 安全策略限制同一时刻仅允许激活一个 `Personal VPN`（代理软件与官方 Tailscale App 互相抢占）。解决外网并发访问推荐以下三种工程方案：
+首先需区分 Cloudflare 的三种常见域名，避免选型误区：
 
-| 方案 | 易用度 | 稳定性 | 原理与推荐策略 |
-| :--- | :---: | :---: | :--- |
-| **方案 A：Cloudflare Tunnel 映射（最推荐）** | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ | 在 Windows/WSL 运行 `cloudflared` 将 `127.0.0.1:8000` 映射至自有域名（如 `https://bonsai.yourdomain.com/v1`）。手机无需开 Tailscale，走标准 HTTPS，与所有代理软件 100% 兼容，自带 Cloudflare Access 鉴权可选。 |
-| **方案 B：代理软件内置 WireGuard 节点** | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | 在 Shadowrocket / Surge / Loon / Stash 中将 Tailscale 节点配置为自定义 WireGuard 出站，并将 `100.64.0.0/10` 或 `<YOUR_TAILNET>.ts.net` 分流到该出站，实现单 App 双通。 |
-| **方案 C：Tailscale Exit Node** | ⭐⭐⭐ | ⭐⭐⭐ | 仅保留 Tailscale 一个隧道，将尾网内海外 VPS 设为 `Exit Node`。 |
+| 域名形态 | 代表格式 | 费用 | 能否当 Tunnel 入口？ | 生命周期与特点 |
+| :--- | :--- | :---: | :---: | :--- |
+| **Workers / Pages 免费域** | `*.workers.dev` / `*.pages.dev` | 免费 | **否** | 无独立 DNS Zone，无法挂载内网隧道的 `CNAME` 记录。 |
+| **Quick Tunnel 临时域名** | `https://xxxx.trycloudflare.com` | **完全免费、免账号** | **是（按需随开随用）** | **在 `cf-quick` 进程 / WSL / 电脑不重启的前提下持续有效**（短时网络波动会自动重连）；一旦关闭隧道、重启 WSL 或电脑，再开会分配新随机域名，且官方不提供长期 SLA。 |
+| **Named Tunnel 固定域名** | `https://bonsai.yourdomain.com` | 仅需 1 个自有域名（如首年约 \$0.99 的 `.xyz`） | **是（永久固定推荐）** | 托管进 Cloudflare DNS 后隧道永久免费不限流量，支持 `systemd` 自启与 Cloudflare Access 二次身份拦截。 |
 
-### 3. Tailscale 官方 HTTPS（iOS ATS 友好）与双线分工
+#### 零成本 Quick Tunnel 安全落地（强制 `401` 门禁）
 
-若使用 Tailscale 官方 HTTPS 证书（自动签发 Let's Encrypt 证书满足 iOS ATS 强制 HTTPS 要求），可在节点执行：
+为防止无鉴权接口意外暴露到公网，推荐编写强制校验鉴权的 `$HOME/bonsai-infra/start_cf_quick.sh` 与 `$HOME/bonsai-infra/stop_cf_quick.sh`：
+
+- 必须使用 `--protocol http2`（规避家用宽带或代理对 UDP/QUIC 7844 端口的阻断）。
+- **硬性安全门禁**：脚本先无密钥探测 `http://127.0.0.1:8000/v1/models`，**必须收到 `401` 才允许拉起隧道**；若无鉴权直接返回 `200` 则拒绝启动。
+
+```bash file="start_cf_quick.sh"
+#!/bin/bash
+# Cloudflare Quick Tunnel 安全启动脚本（内置未鉴权 401 强制门禁）
+INFRA_DIR="$HOME/bonsai-infra"
+KEY_FILE="$INFRA_DIR/.api_key"
+CLOUDFLARED="${CLOUDFLARED:-$HOME/.local/bin/cloudflared}"
+LOG_FILE="/tmp/cf_quick.log"
+
+if [ ! -x "$CLOUDFLARED" ] || [ ! -s "$KEY_FILE" ]; then
+  echo "❌ 缺少 cloudflared 或 $KEY_FILE，拒绝启动公网隧道。"
+  exit 1
+fi
+
+API_KEY=$(tr -d '\r\n' < "$KEY_FILE")
+UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8000/v1/models 2>/dev/null || echo "000")
+if [ "$UNAUTH_CODE" != "401" ]; then
+  echo "❌ 安全拦截：127.0.0.1:8000 未处于 401 鉴权状态（当前 HTTP=$UNAUTH_CODE），已拒绝暴露公网！"
+  exit 1
+fi
+
+AUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 -H "Authorization: Bearer ${API_KEY}" http://127.0.0.1:8000/v1/models 2>/dev/null || echo "000")
+if [ "$AUTH_CODE" != "200" ]; then
+  echo "❌ API Key 校验失败（HTTP=$AUTH_CODE），已中止。"
+  exit 1
+fi
+
+tmux kill-session -t cf-quick 2>/dev/null || true
+rm -f "$LOG_FILE"
+tmux new-session -d -s cf-quick "bash -lc '$CLOUDFLARED tunnel --protocol http2 --url http://127.0.0.1:8000 2>&1 | tee $LOG_FILE'"
+
+for _ in $(seq 1 40); do
+  URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$LOG_FILE" 2>/dev/null | head -n 1 || true)
+  REG=$(grep -E 'Registered tunnel connection' "$LOG_FILE" 2>/dev/null | head -n 1 || true)
+  if [ -n "$URL" ] && [ -n "$REG" ]; then
+    echo "✅ 临时公网 Base URL: ${URL}/v1"
+    echo "   可选模型: bonsai-2-9b / bonsai-2.5-27b（已强制校验 API Key）"
+    echo "⚠️ 用完请运行 stop_cf_quick.sh（bonsai-cf-stop）收回公网入口。"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "❌ 40 秒内未能完成隧道注册，请查看 $LOG_FILE"
+tmux kill-session -t cf-quick 2>/dev/null || true
+exit 1
+```
+
+```bash file="stop_cf_quick.sh"
+#!/bin/bash
+tmux kill-session -t cf-quick 2>/dev/null || true
+rm -f /tmp/cf_quick.log
+echo "✅ Cloudflare 临时隧道已关闭（本地与 Tailscale 服务保持运行）。"
+```
+
+> [!NOTE]
+> **Cloudflare 免费版边界提示**：单次 HTTP 请求体上限 **100 MB**（发送几 MB~几十 MB 图片给 Bonsai 绰绰有余，但不适合传 GB 级压缩包）；无任何字节回传超过 **100 秒** 会触发断连，因此务必保留前文为 9B 配置的 `--reasoning-budget 2048` 避免长时间思考不输出。
+
+### 4. Tailscale 方案、移动端 VPN 冲突与双线分工
+
+若使用 Tailscale 官方 HTTPS（自动签发 Let's Encrypt 证书满足 iOS ATS 强制 HTTPS 要求），可在节点执行：
 
 ```bash
 tailscale serve --bg 8000
 ```
 
-随后按接入环境采用**双线分工策略**：
+针对 iOS 系统 `NetworkExtension` 仅允许单个 `Personal VPN` 激活导致手机代理与官方 Tailscale App 互斥的问题，结合 Cloudflare Tunnel 可形成最优工程分工：
 
-| 接入场景 | Base URL | 客户端动作 | 底层原理说明 |
+| 接入场景 | 推荐 Base URL | 客户端动作 | 底层原理说明 |
 | :--- | :--- | :--- | :--- |
-| **家中同局域网 Wi-Fi** | `http://192.168.1.x:8000/v1` | 关闭 Tailscale / 代理直连 | 避开家用路由器 **NAT Hairpinning（发卡弯）丢包** 与 **iOS `mDNSResponder` 并发向路由器询问 `*.ts.net` 抢答 `NXDOMAIN`** 的问题，延迟最低、稳定性最高。 |
-| **外出 4G/5G 或异地 Wi-Fi** | `https://<WSL_NODE>.<YOUR_TAILNET>.ts.net/v1` | 代理分流 / Tailscale 接入 | 通过 MagicDNS + TLS 443 直达家里节点，无明文拦截问题。 |
+| **家中同局域网 Wi-Fi** | `http://192.168.1.x:8000/v1` | 关闭代理直连 | 避开路由器 **NAT Hairpinning（发卡弯）丢包** 与 **iOS `mDNSResponder` DNS 抢答 `NXDOMAIN`**，毫秒级极速传大图。 |
+| **外出 4G/5G（追求极速与零冲突）** | **Cloudflare Tunnel**<br>`https://xxxx.trycloudflare.com/v1` 或自有域名 | 手机代理可常开、**无需开 Tailscale** | 经 Cloudflare 边缘走 HTTP/2 长连接，彻底绕开 UDP 打洞与海外公共 DERP 拥堵。 |
+| **外出内网组网兜底** | **Tailscale HTTPS**<br>`https://<WSL_NODE>.<YOUR_TAILNET>.ts.net/v1` | 代理内置 WireGuard 节点或 Tailscale App | 走 WireGuard 隧道直连（若内网设备传 GB 级文件可用 LocalSend / Taildrop）。 |
 
-### 4. 关键避坑：Tailscale 重复守护进程与 DERP 中继导致大图“假死断网”
+### 5. 关键避坑：Tailscale 重复守护进程与 DERP 中继导致大图“假死断网”
 
-跨机部署远程访问时，以下两个网络细节极易被忽略：
+跨机部署 Tailscale 时，以下两个网络细节极易被忽略：
 
-1. **禁止 Windows 宿主机与 WSL2 同时安装运行两个独立 Tailscale 客户端**：两者在同一台物理机争抢本地网关路由与 UDP 打洞端口，容易引发环路或掉线。确定唯一入口即可（例如只开 Windows 宿主机 Tailscale 配合 `portproxy`，或采用 `networkingMode=mirrored`）。
+1. **禁止 Windows 宿主机与 WSL2 同时运行两个独立 Tailscale 客户端**：两者在同一台物理机争抢本地网关路由与 UDP 打洞端口，容易引发环路或掉线。确定唯一入口即可（例如只开单个节点或配合 `networkingMode=mirrored`）。
 2. **警惕代理 TUN 与 `DERP relay` 退化**：
-   - 在节点执行 `tailscale status` 查看对端连接状态：正常直连显示 `direct <IP:Port>`（延迟几毫秒到几十毫秒）；若代理软件开启了全局 TUN 劫持 UDP 打洞包，状态会退化为 **`relay "hkg"` / `relay "..."`（DERP 中继服务器绕行，RTT 常见 300~400 ms）**。
-   - **典型症状**：发送纯文本短对话一切正常（`HTTP 200`）；一旦发送几 MB 的 Base64 图片给 `bonsai-2-9b`，请求体在 TCP 慢启动 + 400 ms DERP 高延迟叠加弱网抖动下极易**在上传半途卡死超时**（服务端日志甚至尚未收到完整请求），前端随即弹出“网络错误 / 生成失败”。
-   - **排查与解法**：
-     1. 检查 `tailscale status`，确保手机与电脑之间为 `direct` P2P 直连（或让代理软件分流绕过 Tailscale UDP 41641 端口）。
-     2. 回家连 Wi-Fi 时优先切回局域网 `http://192.168.1.x:8000/v1`。
-     3. 长期高频外网大图场景优先使用 **Cloudflare Tunnel**，避免自建 UDP 打洞穿透依赖。
+   - 执行 `tailscale status` 查看对端连接状态：正常直连显示 `direct <IP:Port>`；若代理全局 TUN 劫持 UDP 打洞包，状态会退化为 **`relay "hkg"` / `relay "..."`（DERP 中继服务器绕行，RTT 常见 300~400 ms）**。
+   - **典型症状**：纯文本短对话正常（`HTTP 200`）；一旦发送几 MB 的 Base64 图片给 `bonsai-2-9b`，请求体在 400 ms 高延迟与中继拥堵下极易在上传半途卡死超时，前端弹出“网络错误 / 生成失败”。
+   - **最优对策**：外出需要高频传图片时，直接切换使用前文的 **Cloudflare Tunnel（`bonsai-cf` / 固定域名）**；实测 4,000+ 视觉 token 图文请求可稳定秒过。
 
 ---
 
@@ -592,6 +698,7 @@ tailscale serve --bg 8000
 | 连续发送图片给 9B 时后端崩溃退出 | 加载了存在缺陷的 `mmproj-BF16.gguf` | 替换为 **`Ternary-Bonsai-2-9B-mmproj-Q8_0.gguf`**。 |
 | 9B 简单问候思考上千字后前端断开报网络错误 | 未限制 9B 思考预算，长时间无正文返回触发客户端超时 | 配置 **`--reasoning-budget 2048`** 及 `--reasoning-budget-message`。 |
 | 客户端请求 27B 直接返回 **HTTP 500** | 客户端发送了模型不支持的 `reasoning_effort`（如 `low` / `high`） | 加入 **`--reasoning-effort-allow medium,xhigh --reasoning-effort-fallback medium`**。 |
+| 开启 `--api-key-file` 后菜单启动一直卡在等待就绪，或客户端报 `401` | 探测脚本未携带 `Authorization: Bearer` 请求头，或客户端仍填着旧密钥 | 菜单脚本 `wait_for_ready` 同步读取 `.api_key`；客户端统一更换为 `.api_key` 中的新密钥。 |
 | 8 GB 显卡加载 27B 报 `CUDA error: out of memory` | 并发槽位未设 `-np 1`，或 Windows 桌面软件占用了 1~2 GB 显存 | 确认 `-np 1`，用 `nvidia-smi` 排查并暂停动态壁纸 / 远控 / NVIDIA Overlay。 |
-| 外网发图片给 9B 上传半途报网络中断，纯文本正常 | Tailscale 退化为高延迟 DERP `relay` 中继导致多 MB Base64 请求卡死 | 排查代理对 UDP 打洞拦截使链路恢复 `direct`；或改用 Cloudflare Tunnel / 压缩图片至 500 KB 内。 |
+| Tailscale 外网发图片上传半途报网络中断，纯文本正常 | Tailscale 退化为高延迟 DERP `relay` 中继导致多 MB Base64 请求卡死 | 改用 **`cloudflared`（`--protocol http2`）** 隧道承载外网图文请求；回家切回局域网直连。 |
 | 老旧客户端连接时报空响应或首字超时 | 客户端无法识别 `delta.reasoning_content` | 仅针对老旧客户端追加 `--reasoning-format none` 将思考流并入正文输出。 |
